@@ -1,0 +1,22 @@
+on:
+  workflow_call:
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo plan
+  abi:
+    needs: plan
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 90
+  verdict:
+    needs: [plan, abi]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          sleep 5
+          [[ "$TITLE" != *red* ]]

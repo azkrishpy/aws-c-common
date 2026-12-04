@@ -1,0 +1,10 @@
+name: Checks
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+concurrency:
+  group: gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  pre-merge:
+    uses: ./.github/workflows/gate-reusable.yml
