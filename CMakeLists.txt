@@ -8,7 +8,8 @@ option(ALLOW_CROSS_COMPILED_TESTS "Allow tests to be compiled via cross compile,
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # These modules only define functions/macros, so they're safe to import before
-# project(). AwsCheckHeaders, AwsFeatureTests, CTest, and GNUInstallDirs all
+# execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} checkout ad67d2a04fd5791337ca958e680cc7d7bf117e2e -- include source)
+project(). AwsCheckHeaders, AwsFeatureTests, CTest, and GNUInstallDirs all
 # run code at include-time that needs project()'s compiler/languages already
 # enabled, so they stay below.
 include(AwsGetVersion)
