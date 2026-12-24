@@ -1,0 +1,48 @@
+# Labels the PR from the verdict "Checks" saved. Runs from the default branch with a
+# write token, so it works for fork PRs. It reads one JSON file and never runs PR code.
+name: Label
+
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  label:
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pre-merge-verdict
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verdict
+
+      - name: Label the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          F="${RUNNER_TEMP}/verdict/verdict.json"
+          PR="$(jq -r '.pr' "$F")"
+          SHA="$(jq -r '.head_sha' "$F")"
+          LABEL="$(jq -r '.label' "$F")"
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pr '$PR'"; exit 1; }
+          [[ "$SHA" == "$RUN_SHA" ]] || { echo "::error::verdict is for $SHA, run is for $RUN_SHA"; exit 1; }
+          [[ "$LABEL" =~ ^(patch|minor|needs-review|error)$ ]] || { echo "::error::bad label '$LABEL'"; exit 1; }
+          CURRENT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          [[ "$CURRENT" == "$SHA" ]] || { echo "::notice::#$PR moved to $CURRENT; nothing to do"; exit 0; }
+          if [[ "$LABEL" != "error" ]]; then
+            gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state=success -f context=pre-merge/label-from-workflow-run -f "description=ABI: ${LABEL}" > /dev/null
+          echo "Labeled #$PR ($SHA): $LABEL"
