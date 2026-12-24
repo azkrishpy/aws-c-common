@@ -42,6 +42,8 @@ void aws_common_library_clean_up(void);
 AWS_COMMON_API
 void aws_common_fatal_assert_library_initialized(void);
 
+AWS_COMMON_API int aws_pm_test_added(void);
+
 AWS_EXTERN_C_END
 AWS_POP_SANE_WARNING_LEVEL
 
