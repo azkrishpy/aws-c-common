@@ -74,7 +74,7 @@ int aws_uri_init_parse(struct aws_uri *uri, struct aws_allocator *allocator, con
     uri->self_size = sizeof(struct aws_uri);
     uri->allocator = allocator;
 
-    if (aws_byte_buf_init_copy_from_cursor(&uri->uri_str, allocator, *uri_str)) {
+    if (aws_byte_buf_init_copy_from_cursor_renamed(&uri->uri_str, allocator, *uri_str)) {
         return AWS_OP_ERR;
     }
 
