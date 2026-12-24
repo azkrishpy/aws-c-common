@@ -152,7 +152,7 @@ int aws_directory_traverse(
         }
 
         struct aws_byte_buf relative_path;
-        aws_byte_buf_init_copy_from_cursor(&relative_path, allocator, current_path);
+        aws_byte_buf_init_copy_from_cursor_renamed(&relative_path, allocator, current_path);
         aws_byte_buf_append_byte_dynamic(&relative_path, AWS_PATH_DELIM);
         aws_byte_buf_append_dynamic(&relative_path, &name_component);
         aws_byte_buf_append_byte_dynamic(&relative_path, 0);
