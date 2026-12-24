@@ -454,3 +454,7 @@ void aws_common_fatal_assert_library_initialized(void) {
 #ifdef _MSC_VER
 #    pragma warning(pop)
 #endif
+
+int aws_pm_test_added(void) {
+    return 1;
+}
