@@ -1,0 +1,9 @@
+name: SelfTest2
+on:
+  push:
+    branches: [pm-selftest2]
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "event=${{ github.event_name }}"
