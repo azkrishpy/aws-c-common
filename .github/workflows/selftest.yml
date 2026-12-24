@@ -1,0 +1,12 @@
+name: SelfTest
+on:
+  push:
+    branches: [pm-selftest]
+  workflow_run:
+    workflows: [SelfTest]
+    types: [completed]
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "event=${{ github.event_name }} parent=${{ github.event.workflow_run.event }}"
