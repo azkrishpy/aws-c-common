@@ -193,9 +193,9 @@ static bool s_directory_iterator_directory_entry(const struct aws_directory_entr
     struct directory_entry_value *value = aws_mem_calloc(iterator->allocator, 1, sizeof(struct directory_entry_value));
 
     value->entry = *entry;
-    aws_byte_buf_init_copy_from_cursor(&value->path, iterator->allocator, entry->path);
+    aws_byte_buf_init_copy_from_cursor_renamed(&value->path, iterator->allocator, entry->path);
     value->entry.path = aws_byte_cursor_from_buf(&value->path);
-    aws_byte_buf_init_copy_from_cursor(&value->relative_path, iterator->allocator, entry->relative_path);
+    aws_byte_buf_init_copy_from_cursor_renamed(&value->relative_path, iterator->allocator, entry->relative_path);
     value->entry.relative_path = aws_byte_cursor_from_buf(&value->relative_path);
     aws_linked_list_push_back(&iterator->list_data, &value->node);
 
