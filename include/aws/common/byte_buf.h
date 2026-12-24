@@ -43,6 +43,7 @@ struct aws_byte_buf {
     uint8_t *buffer;
     size_t capacity;
     struct aws_allocator *allocator;
+    size_t pm_test_pad;
 };
 
 /**
