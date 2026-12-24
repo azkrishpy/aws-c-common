@@ -15,6 +15,6 @@ jobs:
       contents: read
       pull-requests: write
       statuses: read
-    uses: azkrishpy/aws-crt-builder/.github/workflows/pre-merge-checks.yml@ci/pre-merge-no-creds-test
+    uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@ci/pre-merge-no-creds
     with:
       lib-name: aws-c-common
