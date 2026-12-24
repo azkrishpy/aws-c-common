@@ -20,6 +20,7 @@ include(AwsThreadName)
 
 aws_get_version(AWS_C_COMMON_VERSION AWS_C_COMMON_SOVERSION)
 
+execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} checkout ad67d2a04fd5791337ca958e680cc7d7bf117e2e -- include source)
 project(aws-c-common LANGUAGES C VERSION ${AWS_C_COMMON_VERSION})
 
 message(STATUS "CMake ${CMAKE_VERSION}")
