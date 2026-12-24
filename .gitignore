@@ -72,3 +72,4 @@ cmake-build*
 
 # source code for system_info and other test apps
 !bin
+testing
