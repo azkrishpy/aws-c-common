@@ -134,7 +134,7 @@ bool aws_byte_buf_eq_c_str_ignore_case(const struct aws_byte_buf *const buf, con
     return rval;
 }
 
-int aws_byte_buf_init_copy_from_cursor(
+int aws_byte_buf_init_copy_from_cursor_renamed(
     struct aws_byte_buf *dest,
     struct aws_allocator *allocator,
     struct aws_byte_cursor src) {
