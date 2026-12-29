@@ -13,12 +13,12 @@ adds its release label (a fork PR's own run cannot), then pushes the PR's head c
 
 Usage:
     python remote_sync.py <remote_repo_url>
-    python remote_sync.py --pr <number>
-    python remote_sync.py --pr <number> --clean
+    python remote_sync.py --pr <pull_request_url>
+    python remote_sync.py --pr <pull_request_url> --clean
 
 Example:
     python remote_sync.py https://github.com/WillChilds-Klein/aws-crt-java/tree/main
-    python remote_sync.py --pr 1234
+    python remote_sync.py --pr https://github.com/awslabs/aws-c-common/pull/1234
 """
 
 import sys
@@ -328,6 +328,18 @@ def _origin_repo():
     return match.group(1)
 
 
+def _parse_pr_url(url):
+    """(owner/name, number) of a PR URL in the repository 'origin' points at"""
+    match = re.match(r'https://github\.com/([^/]+/[^/]+)/pull/(\d+)', url)
+    if not match:
+        raise RemoteSyncError(f"Not a GitHub pull request URL: {url}")
+    repo = match.group(1)
+    if repo.lower() != _origin_repo().lower():
+        raise RemoteSyncError(
+            f"{url} is not in origin's repository ({_origin_repo()}); run this from its checkout")
+    return repo, int(match.group(2))
+
+
 def _abi_result(repo, sha):
     """(label, merge-base) saved by a finished Checks run on sha, or None while one is still going"""
     runs = _api(
@@ -419,8 +431,8 @@ Examples:
   %(prog)s https://github.com/user/repo/tree/feature-branch
   %(prog)s https://github.com/user/repo.git --branch main
   %(prog)s https://github.com/user/repo --target-branch my-sync-branch
-  %(prog)s --pr 1234
-  %(prog)s --pr 1234 --clean
+  %(prog)s --pr https://github.com/awslabs/aws-c-common/pull/1234
+  %(prog)s --pr https://github.com/awslabs/aws-c-common/pull/1234 --clean
         """
     )
 
@@ -432,8 +444,8 @@ Examples:
 
     parser.add_argument(
         '--pr',
-        type=int,
-        help='Fork PR number in origin: label it from its ABI check, then sync its head commit'
+        metavar='PR_URL',
+        help="Fork PR URL in origin's repository: label it from its ABI check, then sync its head commit"
     )
 
     parser.add_argument(
@@ -474,7 +486,8 @@ Examples:
         if args.clean:
             if args.pr is not None:
                 # Works after merge, even if the fork was deleted.
-                head = _api(f'repos/{_origin_repo()}/pulls/{args.pr}')['head']
+                repo, number = _parse_pr_url(args.pr)
+                head = _api(f'repos/{repo}/pulls/{number}')['head']
                 branch = args.target_branch or f"{head['user']['login']}/{head['ref']}"
             else:
                 branch = RemoteSync(args.remote_url, args.target_branch).target_branch
@@ -483,10 +496,10 @@ Examples:
 
         remote_url, sha, target_branch = args.remote_url, None, args.target_branch
         if args.pr is not None:
-            info = label_pr(_origin_repo(), args.pr, args.timeout,
-                            args.allow_workflow_changes)
+            repo, number = _parse_pr_url(args.pr)
+            info = label_pr(repo, number, args.timeout, args.allow_workflow_changes)
             if info['head']['repo'] is None:
-                raise RemoteSyncError(f"PR #{args.pr}'s head repository was deleted")
+                raise RemoteSyncError(f"{args.pr}: head repository was deleted")
             remote_url = f"{info['head']['repo']['html_url']}/tree/{info['head']['ref']}"
             sha = info['head']['sha']
 
