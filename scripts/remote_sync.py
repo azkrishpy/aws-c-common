@@ -7,9 +7,11 @@ called '<fork owner>/<branch>' in the original repository.
 
 Helper for CRT developers to accept pull requests from forks.
 
-With --pr, it first waits for the fork PR's pre-merge ABI check, records its result and
-adds its release label (a fork PR's own run cannot), then pushes the PR's head commit.
---clean deletes the synced branch again, e.g. after the PR is merged. Needs the GitHub CLI, logged in with write access to the repository.
+With --pr, it reads the ABI result of the fork PR's finished Checks run, records it and
+adds its release label (a fork PR's own run cannot), then pushes the PR's head commit. If
+that run has not finished, it stops and asks to be run again later. --clean deletes the
+synced branch again, e.g. after the PR is merged. Needs the GitHub CLI, logged in with
+write access to the repository.
 
 Usage:
     python remote_sync.py <remote_repo_url>
@@ -29,7 +31,6 @@ from urllib.parse import urlparse
 import os
 import io
 import json
-import time
 import zipfile
 
 RELEASE_LABELS = ('patch', 'minor', 'needs-review')
@@ -347,20 +348,19 @@ def _parse_pr_url(url):
 
 
 def _abi_result(repo, sha):
-    """(label, merge-base) saved by a finished Checks run on sha, or None while one is still going"""
+    """(label, merge-base) saved by a Checks run on sha; the newest run must have finished"""
     runs = _api(
         f'repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100')['workflow_runs']
     runs = sorted((r for r in runs if r['name'] == 'Checks'),
                   key=lambda r: r['id'], reverse=True)
     if not runs:
-        print(f"Waiting for a Checks run on {sha[:8]}...")
-        return None
+        raise RemoteSyncError(f"No Checks run on {sha[:8]} yet. Run this again once it completes.")
     if runs[0]['conclusion'] == 'action_required':
-        print(f"Waiting for someone to approve {runs[0]['html_url']}...")
-        return None
+        raise RemoteSyncError(
+            f"{runs[0]['html_url']} needs approval. Approve it, then run this again once it completes.")
     if runs[0]['status'] != 'completed':
-        print(f"Waiting for {runs[0]['html_url']} ({runs[0]['status']})...")
-        return None
+        raise RemoteSyncError(
+            f"{runs[0]['html_url']} is {runs[0]['status']}. Run this again once Checks / pre-merge / verdict completes.")
 
     # A run that reused an earlier result uploads none, so look back through older runs.
     prefix = f'abi-{sha}-'
@@ -378,11 +378,10 @@ def _abi_result(repo, sha):
         f"No ABI result for {sha[:8]}, see {runs[0]['html_url']}. Nothing labeled.")
 
 
-def label_pr(repo, pr, timeout_minutes, allow_workflow_changes):
+def label_pr(repo, pr, allow_workflow_changes):
     """
-    Wait for the ABI check on the PR's current head, then record its result as the
-    'pre-merge/abi' status and make its label the PR's only release label.
-    Returns the PR as the API last showed it.
+    Record the ABI result of the PR's current head as the 'pre-merge/abi' status and make
+    its label the PR's only release label. Returns the PR as the API showed it.
     """
     files = _gh('api', '--paginate', f'repos/{repo}/pulls/{pr}/files?per_page=100',
                 '--jq', '.[].filename').decode().splitlines()
@@ -392,26 +391,16 @@ def label_pr(repo, pr, timeout_minutes, allow_workflow_changes):
             f"PR #{pr} changes {', '.join(workflow_files)}, so its ABI result could be forged. "
             "Review those files, then rerun with --allow-workflow-changes.")
 
-    deadline = time.time() + timeout_minutes * 60
-    while True:
-        info = _api(f'repos/{repo}/pulls/{pr}')
-        if info['state'] != 'open':
-            raise RemoteSyncError(f"PR #{pr} is {info['state']}")
-        sha = info['head']['sha']
-        result = _abi_result(repo, sha)
-        if result:
-            # Label only the head the result is for; if the PR moved, wait again.
-            info = _api(f'repos/{repo}/pulls/{pr}')
-            if info['head']['sha'] == sha:
-                break
-            print("The PR head moved; waiting for its new Checks run.")
-            continue
-        if time.time() > deadline:
-            raise RemoteSyncError(f"Timed out waiting for the Checks run on {sha[:8]}")
-        time.sleep(30)
+    info = _api(f'repos/{repo}/pulls/{pr}')
+    if info['state'] != 'open':
+        raise RemoteSyncError(f"PR #{pr} is {info['state']}")
+    sha = info['head']['sha']
+    label, merge_base = _abi_result(repo, sha)
+    info = _api(f'repos/{repo}/pulls/{pr}')
+    if info['head']['sha'] != sha:
+        raise RemoteSyncError(f"PR #{pr} moved past {sha[:8]}. Run this again once its Checks run completes.")
 
-    label, merge_base = result
-    # The record goes first: the label change starts a Checks run that reads it.
+    # The record goes first: the label change starts a Checks run, which reuses it.
     _gh('api', '-X', 'POST', f'repos/{repo}/statuses/{sha}', '-f', 'state=success',
         '-f', 'context=pre-merge/abi', '-f', f'description={label} vs {merge_base[:12]}')
     current = {l['name'] for l in info['labels']}
@@ -466,13 +455,6 @@ Examples:
     )
 
     parser.add_argument(
-        '--timeout',
-        type=int,
-        default=90,
-        help='Minutes to wait for the PR\'s Checks run (default: 90)'
-    )
-
-    parser.add_argument(
         '--allow-workflow-changes',
         action='store_true',
         help='Label a PR that changes .github/, after reviewing those changes'
@@ -506,7 +488,7 @@ Examples:
 
         repo, number = _parse_pr_url(args.pr)
         while True:
-            info = label_pr(repo, number, args.timeout, args.allow_workflow_changes)
+            info = label_pr(repo, number, args.allow_workflow_changes)
             if info['head']['repo'] is None:
                 raise RemoteSyncError(f"{args.pr}: head repository was deleted")
             try:
