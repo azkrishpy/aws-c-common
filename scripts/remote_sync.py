@@ -7,11 +7,17 @@ called 'external-pr' in the original repository.
 
 Helper for CRT developers to accept pull requests from forks.
 
+With --pr, it first waits for the fork PR's pre-merge ABI check, records its result and
+adds its release label (a fork PR's own run cannot), then pushes the PR's head commit to
+'external-pr-<N>'. Needs the GitHub CLI, logged in with write access to the repository.
+
 Usage:
     python remote_sync.py <remote_repo_url>
+    python remote_sync.py --pr <number>
 
 Example:
     python remote_sync.py https://github.com/WillChilds-Klein/aws-crt-java/tree/main
+    python remote_sync.py --pr 1234
 """
 
 import sys
@@ -20,6 +26,12 @@ import re
 import argparse
 from urllib.parse import urlparse
 import os
+import io
+import json
+import time
+import zipfile
+
+RELEASE_LABELS = ('patch', 'minor', 'needs-review')
 
 
 class RemoteSyncError(Exception):
@@ -28,10 +40,11 @@ class RemoteSyncError(Exception):
 
 
 class RemoteSync:
-    def __init__(self, remote_url, target_branch="external-pr", verbose=False):
+    def __init__(self, remote_url, target_branch="external-pr", verbose=False, sha=None):
         self.remote_url = remote_url
         self.target_branch = target_branch
         self.verbose = verbose
+        self.sha = sha
         self.temp_remote_name = "temp_remote_sync"
 
         # Parse the remote URL
@@ -140,6 +153,8 @@ class RemoteSync:
 
         # Always do a general fetch to avoid ambiguous refname issues
         self._run_command(['git', 'fetch', self.temp_remote_name])
+        if self.sha:
+            self._run_command(['git', 'fetch', self.temp_remote_name, self.sha])
 
         # Verify the branch exists
         try:
@@ -180,7 +195,7 @@ class RemoteSync:
 
             # Create new branch from the fetched remote branch
             # Use the full SHA to avoid ambiguous refname issues
-            remote_sha = self._run_command([
+            remote_sha = self.sha or self._run_command([
                 'git', 'rev-parse', f'{self.temp_remote_name}/{self.branch_name}'
             ]).stdout.strip()
 
@@ -266,6 +281,110 @@ class RemoteSync:
             self.cleanup()
 
 
+def _gh(*args):
+    """Run a GitHub CLI command and return its raw stdout"""
+    result = subprocess.run(['gh', *args], capture_output=True)
+    if result.returncode != 0:
+        raise RemoteSyncError(
+            f"gh {' '.join(args)} failed: {result.stderr.decode().strip()}")
+    return result.stdout
+
+
+def _api(path):
+    return json.loads(_gh('api', path))
+
+
+def _origin_repo():
+    """owner/name of the 'origin' remote"""
+    url = subprocess.run(['git', 'remote', 'get-url', 'origin'],
+                         capture_output=True, text=True).stdout.strip()
+    match = re.search(r'github\.com[:/](.+?)(?:\.git)?$', url)
+    if not match:
+        raise RemoteSyncError(f"origin is not a GitHub repository: {url!r}")
+    return match.group(1)
+
+
+def _abi_result(repo, sha):
+    """(label, merge-base) saved by a finished Checks run on sha, or None while one is still going"""
+    runs = _api(
+        f'repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100')['workflow_runs']
+    runs = sorted((r for r in runs if r['name'] == 'Checks'),
+                  key=lambda r: r['id'], reverse=True)
+    if not runs:
+        print(f"Waiting for a Checks run on {sha[:8]}...")
+        return None
+    if runs[0]['conclusion'] == 'action_required':
+        print(f"Waiting for someone to approve {runs[0]['html_url']}...")
+        return None
+    if runs[0]['status'] != 'completed':
+        print(f"Waiting for {runs[0]['html_url']} ({runs[0]['status']})...")
+        return None
+
+    # A run that reused an earlier result uploads none, so look back through older runs.
+    prefix = f'abi-{sha}-'
+    for run in runs:
+        for artifact in _api(f'repos/{repo}/actions/runs/{run["id"]}/artifacts')['artifacts']:
+            if artifact['name'].startswith(prefix) and not artifact['expired']:
+                data = _gh('api', f'repos/{repo}/actions/artifacts/{artifact["id"]}/zip')
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    label = archive.read('label').decode().strip()
+                if label not in RELEASE_LABELS:
+                    raise RemoteSyncError(
+                        f"Unexpected ABI result {label!r} in {run['html_url']}")
+                return label, artifact['name'][len(prefix):]
+    raise RemoteSyncError(
+        f"No ABI result for {sha[:8]}, see {runs[0]['html_url']}. Nothing labeled.")
+
+
+def label_pr(repo, pr, timeout_minutes, allow_workflow_changes):
+    """
+    Wait for the ABI check on the PR's current head, then record its result as the
+    'pre-merge/abi' status and make its label the PR's only release label.
+    Returns the PR as the API last showed it.
+    """
+    files = _gh('api', '--paginate', f'repos/{repo}/pulls/{pr}/files?per_page=100',
+                '--jq', '.[].filename').decode().splitlines()
+    workflow_files = [f for f in files if f.startswith('.github/')]
+    if workflow_files and not allow_workflow_changes:
+        raise RemoteSyncError(
+            f"PR #{pr} changes {', '.join(workflow_files)}, so its ABI result could be forged. "
+            "Review those files, then rerun with --allow-workflow-changes.")
+
+    deadline = time.time() + timeout_minutes * 60
+    while True:
+        info = _api(f'repos/{repo}/pulls/{pr}')
+        if info['state'] != 'open':
+            raise RemoteSyncError(f"PR #{pr} is {info['state']}")
+        sha = info['head']['sha']
+        result = _abi_result(repo, sha)
+        if result:
+            # Label only the head the result is for; if the PR moved, wait again.
+            info = _api(f'repos/{repo}/pulls/{pr}')
+            if info['head']['sha'] == sha:
+                break
+            print("The PR head moved; waiting for its new Checks run.")
+            continue
+        if time.time() > deadline:
+            raise RemoteSyncError(f"Timed out waiting for the Checks run on {sha[:8]}")
+        time.sleep(30)
+
+    label, merge_base = result
+    # The record goes first: the label change starts a Checks run that reads it.
+    _gh('api', '-X', 'POST', f'repos/{repo}/statuses/{sha}', '-f', 'state=success',
+        '-f', 'context=pre-merge/abi', '-f', f'description={label} vs {merge_base[:12]}')
+    current = {l['name'] for l in info['labels']}
+    remove = sorted((current & set(RELEASE_LABELS)) - {label})
+    edit = []
+    if label not in current:
+        edit += ['--add-label', label]
+    if remove:
+        edit += ['--remove-label', ','.join(remove)]
+    if edit:
+        _gh('pr', 'edit', str(pr), '-R', repo, *edit)
+    print(f"✓ PR #{pr} at {sha[:8]}: ABI result '{label}' vs {merge_base[:12]}")
+    return info
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Pull a branch from a remote repository and push it to 'external-pr' branch",
@@ -276,18 +395,38 @@ Examples:
   %(prog)s https://github.com/user/repo/tree/feature-branch
   %(prog)s https://github.com/user/repo.git --branch main
   %(prog)s https://github.com/user/repo --target-branch my-sync-branch
+  %(prog)s --pr 1234
         """
     )
 
     parser.add_argument(
         'remote_url',
+        nargs='?',
         help='Remote repository URL (supports GitHub tree URLs)'
     )
 
     parser.add_argument(
+        '--pr',
+        type=int,
+        help='Fork PR number in origin: label it from its ABI check, then sync its head commit'
+    )
+
+    parser.add_argument(
         '--target-branch',
-        default='external-pr',
-        help='Name of the target branch to create (default: external-pr)'
+        help="Name of the target branch to create (default: external-pr, or external-pr-<N> with --pr)"
+    )
+
+    parser.add_argument(
+        '--timeout',
+        type=int,
+        default=90,
+        help='Minutes to wait for the PR\'s Checks run (default: 90)'
+    )
+
+    parser.add_argument(
+        '--allow-workflow-changes',
+        action='store_true',
+        help='Label a PR that changes .github/, after reviewing those changes'
     )
 
     parser.add_argument(
@@ -297,12 +436,26 @@ Examples:
     )
 
     args = parser.parse_args()
+    if (args.pr is None) == (args.remote_url is None):
+        parser.error('give either a remote URL or --pr')
 
     try:
+        remote_url, sha = args.remote_url, None
+        target_branch = args.target_branch or 'external-pr'
+        if args.pr is not None:
+            info = label_pr(_origin_repo(), args.pr, args.timeout,
+                            args.allow_workflow_changes)
+            if info['head']['repo'] is None:
+                raise RemoteSyncError(f"PR #{args.pr}'s head repository was deleted")
+            remote_url = f"{info['head']['repo']['html_url']}/tree/{info['head']['ref']}"
+            sha = info['head']['sha']
+            target_branch = args.target_branch or f'external-pr-{args.pr}'
+
         syncer = RemoteSync(
-            remote_url=args.remote_url,
-            target_branch=args.target_branch,
-            verbose=args.verbose
+            remote_url=remote_url,
+            target_branch=target_branch,
+            verbose=args.verbose,
+            sha=sha
         )
         syncer.sync()
 
