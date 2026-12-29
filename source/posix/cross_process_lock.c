@@ -95,7 +95,7 @@ struct aws_cross_process_lock *aws_cross_process_lock_try_acquire(
     struct aws_byte_cursor path_suffix = aws_byte_cursor_from_c_str(".lock");
 
     struct aws_byte_buf nonce_buf;
-    aws_byte_buf_init_copy_from_cursor(&nonce_buf, allocator, instance_nonce);
+    aws_byte_buf_init_copy_from_cursor_renamed(&nonce_buf, allocator, instance_nonce);
     aws_byte_buf_append_dynamic(&nonce_buf, &path_suffix);
     aws_byte_buf_append_null_terminator(&nonce_buf);
 
