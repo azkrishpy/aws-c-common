@@ -184,7 +184,7 @@ bool aws_byte_cursor_is_valid(const struct aws_byte_cursor *cursor);
  * Returns AWS_OP_SUCCESS in case of success or AWS_OP_ERR when memory can't be allocated.
  */
 AWS_COMMON_API
-int aws_byte_buf_init_copy_from_cursor(
+int aws_byte_buf_init_copy_from_cursor_renamed(
     struct aws_byte_buf *dest,
     struct aws_allocator *allocator,
     struct aws_byte_cursor src);
