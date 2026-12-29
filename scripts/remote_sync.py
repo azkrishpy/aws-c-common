@@ -3,17 +3,18 @@
 Remote Sync Script
 
 This script pulls a branch from a remote repository and pushes it to a new branch
-called 'external-pr' in the original repository.
+called '<fork owner>/<branch>' in the original repository.
 
 Helper for CRT developers to accept pull requests from forks.
 
 With --pr, it first waits for the fork PR's pre-merge ABI check, records its result and
-adds its release label (a fork PR's own run cannot), then pushes the PR's head commit to
-'external-pr-<N>'. Needs the GitHub CLI, logged in with write access to the repository.
+adds its release label (a fork PR's own run cannot), then pushes the PR's head commit.
+--clean deletes the synced branch again, e.g. after the PR is merged. Needs the GitHub CLI, logged in with write access to the repository.
 
 Usage:
     python remote_sync.py <remote_repo_url>
     python remote_sync.py --pr <number>
+    python remote_sync.py --pr <number> --clean
 
 Example:
     python remote_sync.py https://github.com/WillChilds-Klein/aws-crt-java/tree/main
@@ -40,15 +41,23 @@ class RemoteSyncError(Exception):
 
 
 class RemoteSync:
-    def __init__(self, remote_url, target_branch="external-pr", verbose=False, sha=None):
+    def __init__(self, remote_url, target_branch=None, verbose=False, sha=None):
         self.remote_url = remote_url
-        self.target_branch = target_branch
         self.verbose = verbose
         self.sha = sha
         self.temp_remote_name = "temp_remote_sync"
 
         # Parse the remote URL
         self.repo_url, self.branch_name = self._parse_remote_url(remote_url)
+        self.target_branch = target_branch or self._default_target_branch()
+
+    def _default_target_branch(self):
+        """<fork owner>/<branch>, so syncs of different forks and branches do not collide"""
+        owner = re.search(r'github\.com[:/]([^/]+)/', self.repo_url)
+        if not owner:
+            raise RemoteSyncError(
+                f"Cannot find the owner in {self.repo_url}; pass --target-branch")
+        return f"{owner.group(1)}/{self.branch_name}"
 
     def _parse_remote_url(self, url):
         """
@@ -169,7 +178,7 @@ class RemoteSync:
             )
 
     def create_sync_branch(self):
-        """Create or update the external-pr branch"""
+        """Create or update the target branch"""
         print(f"Creating/updating branch '{self.target_branch}'...")
 
         # Store current branch to return to it later
@@ -219,7 +228,7 @@ class RemoteSync:
             raise e
 
     def push_sync_branch(self):
-        """Push the external-pr branch to origin"""
+        """Push the target branch to origin"""
         print(f"Pushing branch '{self.target_branch}' to origin...")
 
         try:
@@ -279,6 +288,21 @@ class RemoteSync:
         finally:
             # Always cleanup, even if something fails
             self.cleanup()
+
+
+def delete_sync_branch(branch):
+    """Delete a synced branch from origin, and the local copy if there is one"""
+    def git(*args):
+        result = subprocess.run(['git', *args], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RemoteSyncError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+
+    git('push', 'origin', '--delete', branch)
+    print(f"✓ Branch '{branch}' deleted from origin")
+    if subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}'],
+                      capture_output=True).returncode == 0:
+        git('branch', '-D', branch)
+        print(f"✓ Local branch '{branch}' deleted")
 
 
 def _gh(*args):
@@ -387,7 +411,7 @@ def label_pr(repo, pr, timeout_minutes, allow_workflow_changes):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Pull a branch from a remote repository and push it to 'external-pr' branch",
+        description="Pull a branch from a remote repository and push it to a '<fork owner>/<branch>' branch",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -396,6 +420,7 @@ Examples:
   %(prog)s https://github.com/user/repo.git --branch main
   %(prog)s https://github.com/user/repo --target-branch my-sync-branch
   %(prog)s --pr 1234
+  %(prog)s --pr 1234 --clean
         """
     )
 
@@ -413,7 +438,13 @@ Examples:
 
     parser.add_argument(
         '--target-branch',
-        help="Name of the target branch to create (default: external-pr, or external-pr-<N> with --pr)"
+        help="Name of the target branch to create (default: <fork owner>/<branch>)"
+    )
+
+    parser.add_argument(
+        '--clean',
+        action='store_true',
+        help='Delete the target branch from origin instead of syncing, e.g. after the PR is merged'
     )
 
     parser.add_argument(
@@ -440,8 +471,17 @@ Examples:
         parser.error('give either a remote URL or --pr')
 
     try:
-        remote_url, sha = args.remote_url, None
-        target_branch = args.target_branch or 'external-pr'
+        if args.clean:
+            if args.pr is not None:
+                # Works after merge, even if the fork was deleted.
+                head = _api(f'repos/{_origin_repo()}/pulls/{args.pr}')['head']
+                branch = args.target_branch or f"{head['user']['login']}/{head['ref']}"
+            else:
+                branch = RemoteSync(args.remote_url, args.target_branch).target_branch
+            delete_sync_branch(branch)
+            return
+
+        remote_url, sha, target_branch = args.remote_url, None, args.target_branch
         if args.pr is not None:
             info = label_pr(_origin_repo(), args.pr, args.timeout,
                             args.allow_workflow_changes)
@@ -449,7 +489,6 @@ Examples:
                 raise RemoteSyncError(f"PR #{args.pr}'s head repository was deleted")
             remote_url = f"{info['head']['repo']['html_url']}/tree/{info['head']['ref']}"
             sha = info['head']['sha']
-            target_branch = args.target_branch or f'external-pr-{args.pr}'
 
         syncer = RemoteSync(
             remote_url=remote_url,
