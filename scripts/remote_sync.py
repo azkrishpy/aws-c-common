@@ -40,11 +40,16 @@ class RemoteSyncError(Exception):
     pass
 
 
+class HeadMovedError(RemoteSyncError):
+    """The fork branch no longer points at the commit that was labeled"""
+    pass
+
+
 class RemoteSync:
-    def __init__(self, remote_url, target_branch=None, verbose=False, sha=None):
+    def __init__(self, remote_url, target_branch=None, verbose=False, expected_sha=None):
         self.remote_url = remote_url
         self.verbose = verbose
-        self.sha = sha
+        self.expected_sha = expected_sha
         self.temp_remote_name = "temp_remote_sync"
 
         # Parse the remote URL
@@ -162,20 +167,21 @@ class RemoteSync:
 
         # Always do a general fetch to avoid ambiguous refname issues
         self._run_command(['git', 'fetch', self.temp_remote_name])
-        if self.sha:
-            self._run_command(['git', 'fetch', self.temp_remote_name, self.sha])
 
         # Verify the branch exists
         try:
-            self._run_command([
+            tip = self._run_command([
                 'git', 'rev-parse', '--verify',
                 f'{self.temp_remote_name}/{self.branch_name}'
-            ])
+            ]).stdout.strip()
             print(f"✓ Branch '{self.branch_name}' fetched successfully")
         except RemoteSyncError:
             raise RemoteSyncError(
                 f"Branch '{self.branch_name}' not found in remote repository"
             )
+        if self.expected_sha and tip != self.expected_sha:
+            raise HeadMovedError(
+                f"Branch '{self.branch_name}' is at {tip[:8]}, not the labeled {self.expected_sha[:8]}")
 
     def create_sync_branch(self):
         """Create or update the target branch"""
@@ -204,7 +210,7 @@ class RemoteSync:
 
             # Create new branch from the fetched remote branch
             # Use the full SHA to avoid ambiguous refname issues
-            remote_sha = self.sha or self._run_command([
+            remote_sha = self._run_command([
                 'git', 'rev-parse', f'{self.temp_remote_name}/{self.branch_name}'
             ]).stdout.strip()
 
@@ -494,22 +500,25 @@ Examples:
             delete_sync_branch(branch)
             return
 
-        remote_url, sha, target_branch = args.remote_url, None, args.target_branch
-        if args.pr is not None:
-            repo, number = _parse_pr_url(args.pr)
+        if args.pr is None:
+            RemoteSync(args.remote_url, args.target_branch, args.verbose).sync()
+            return
+
+        repo, number = _parse_pr_url(args.pr)
+        while True:
             info = label_pr(repo, number, args.timeout, args.allow_workflow_changes)
             if info['head']['repo'] is None:
                 raise RemoteSyncError(f"{args.pr}: head repository was deleted")
-            remote_url = f"{info['head']['repo']['html_url']}/tree/{info['head']['ref']}"
-            sha = info['head']['sha']
-
-        syncer = RemoteSync(
-            remote_url=remote_url,
-            target_branch=target_branch,
-            verbose=args.verbose,
-            sha=sha
-        )
-        syncer.sync()
+            try:
+                RemoteSync(
+                    remote_url=f"{info['head']['repo']['html_url']}/tree/{info['head']['ref']}",
+                    target_branch=args.target_branch,
+                    verbose=args.verbose,
+                    expected_sha=info['head']['sha']
+                ).sync()
+                return
+            except HeadMovedError as e:
+                print(f"{e}; starting again.")
 
     except RemoteSyncError as e:
         print(f"Error: {e}", file=sys.stderr)
