@@ -347,7 +347,7 @@ int aws_directory_traverse(
     struct aws_byte_cursor path_wchar_cur =
         aws_byte_cursor_from_array(aws_wstring_c_str(long_path_wchar), aws_wstring_size_bytes(long_path_wchar));
     struct aws_byte_buf search_wchar_buf;
-    aws_byte_buf_init_copy_from_cursor(&search_wchar_buf, allocator, path_wchar_cur);
+    aws_byte_buf_init_copy_from_cursor_renamed(&search_wchar_buf, allocator, path_wchar_cur);
 
     wchar_t search_wchar_pattern[] = L"\\*";
     struct aws_byte_cursor search_char_wchar =
@@ -384,7 +384,7 @@ int aws_directory_traverse(
 
         /* get the relative path as utf-16, so we can talk to windows. */
         struct aws_byte_buf relative_path_wchar;
-        aws_byte_buf_init_copy_from_cursor(&relative_path_wchar, allocator, path_wchar_cur);
+        aws_byte_buf_init_copy_from_cursor_renamed(&relative_path_wchar, allocator, path_wchar_cur);
 
         wchar_t unicode_delim[] = L"\\";
         struct aws_byte_cursor delimiter_cur =
