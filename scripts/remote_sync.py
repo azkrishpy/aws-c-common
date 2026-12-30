@@ -7,8 +7,8 @@ called '<fork owner>/<branch>' in the original repository.
 
 Helper for CRT developers to accept pull requests from forks.
 
-With --pr, it reads the ABI result of the fork PR's finished Checks run, records it and
-adds its release label (a fork PR's own run cannot), then pushes the PR's head commit. If
+With --pr, it reads the ABI result of the fork PR's finished Checks run and adds its
+release label (a fork PR's own run cannot), then pushes the PR's head commit. If
 that run has not finished, it stops and asks to be run again later. --clean deletes the
 synced branch again, e.g. after the PR is merged. Needs the GitHub CLI, logged in with
 write access to the repository.
@@ -380,8 +380,8 @@ def _abi_result(repo, sha):
 
 def label_pr(repo, pr, allow_workflow_changes):
     """
-    Record the ABI result of the PR's current head as the 'pre-merge/abi' status and make
-    its label the PR's only release label. Returns the PR as the API showed it.
+    Make the ABI result of the PR's current head its only release label.
+    Returns the PR as the API showed it.
     """
     files = _gh('api', '--paginate', f'repos/{repo}/pulls/{pr}/files?per_page=100',
                 '--jq', '.[].filename').decode().splitlines()
@@ -400,9 +400,6 @@ def label_pr(repo, pr, allow_workflow_changes):
     if info['head']['sha'] != sha:
         raise RemoteSyncError(f"PR #{pr} moved past {sha[:8]}. Run this again once its Checks run completes.")
 
-    # The record goes first: the label change starts a Checks run, which reuses it.
-    _gh('api', '-X', 'POST', f'repos/{repo}/statuses/{sha}', '-f', 'state=success',
-        '-f', 'context=pre-merge/abi', '-f', f'description={label} vs {merge_base[:12]}')
     current = {l['name'] for l in info['labels']}
     remove = sorted((current & set(RELEASE_LABELS)) - {label})
     edit = []
