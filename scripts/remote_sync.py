@@ -180,6 +180,9 @@ class RemoteSync:
             raise RemoteSyncError(
                 f"Branch '{self.branch_name}' not found in remote repository"
             )
+        if self._run_command(['git', 'merge-base', 'HEAD', tip], check=False).returncode != 0:
+            raise RemoteSyncError(
+                f"{self.repo_url} shares no history with this checkout; run this from that project's checkout")
         if self.expected_sha and tip != self.expected_sha:
             raise HeadMovedError(
                 f"Branch '{self.branch_name}' is at {tip[:8]}, not the labeled {self.expected_sha[:8]}")
@@ -347,8 +350,9 @@ def _parse_pr_url(url):
     return repo, int(match.group(2))
 
 
-def _abi_result(repo, sha):
-    """(label, merge-base) saved by a Checks run on sha; the newest run must have finished"""
+def _abi_result(repo, sha, merge_base):
+    """ABI label saved for sha vs merge_base; the newest Checks run on sha must have finished
+    with its abi job succeeded"""
     runs = _api(
         f'repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100')['workflow_runs']
     runs = sorted((r for r in runs if r['name'] == 'Checks'),
@@ -361,27 +365,32 @@ def _abi_result(repo, sha):
     if runs[0]['status'] != 'completed':
         raise RemoteSyncError(
             f"{runs[0]['html_url']} is {runs[0]['status']}. Run this again once Checks / pre-merge / verdict completes.")
+    jobs = _api(f'repos/{repo}/actions/runs/{runs[0]["id"]}/jobs?per_page=100')['jobs']
+    abi = [j for j in jobs if j['name'] == 'abi' or j['name'].endswith(' / abi')]
+    if not abi or abi[0]['conclusion'] != 'success':
+        raise RemoteSyncError(
+            f"The ABI check did not succeed in {runs[0]['html_url']}. Nothing labeled.")
 
     # A run that reused an earlier result uploads none, so look back through older runs.
-    prefix = f'abi-{sha}-'
+    name = f'abi-{sha}-{merge_base}'
     for run in runs:
         for artifact in _api(f'repos/{repo}/actions/runs/{run["id"]}/artifacts')['artifacts']:
-            if artifact['name'].startswith(prefix) and not artifact['expired']:
+            if artifact['name'] == name and not artifact['expired']:
                 data = _gh('api', f'repos/{repo}/actions/artifacts/{artifact["id"]}/zip')
                 with zipfile.ZipFile(io.BytesIO(data)) as archive:
                     label = archive.read('label').decode().strip()
                 if label not in RELEASE_LABELS:
                     raise RemoteSyncError(
                         f"Unexpected ABI result {label!r} in {run['html_url']}")
-                return label, artifact['name'][len(prefix):]
+                return label
     raise RemoteSyncError(
-        f"No ABI result for {sha[:8]}, see {runs[0]['html_url']}. Nothing labeled.")
+        f"No ABI result for {sha[:8]} vs {merge_base[:12]}, see {runs[0]['html_url']}. Nothing labeled.")
 
 
 def label_pr(repo, pr, allow_workflow_changes):
     """
     Make the ABI result of the PR's current head its only release label.
-    Returns the PR as the API showed it.
+    Returns the PR as the API showed it, and the label it added (None if already there).
     """
     files = _gh('api', '--paginate', f'repos/{repo}/pulls/{pr}/files?per_page=100',
                 '--jq', '.[].filename').decode().splitlines()
@@ -395,7 +404,8 @@ def label_pr(repo, pr, allow_workflow_changes):
     if info['state'] != 'open':
         raise RemoteSyncError(f"PR #{pr} is {info['state']}")
     sha = info['head']['sha']
-    label, merge_base = _abi_result(repo, sha)
+    merge_base = _api(f"repos/{repo}/compare/{info['base']['ref']}...{sha}")['merge_base_commit']['sha']
+    label = _abi_result(repo, sha, merge_base)
     info = _api(f'repos/{repo}/pulls/{pr}')
     if info['head']['sha'] != sha:
         raise RemoteSyncError(f"PR #{pr} moved past {sha[:8]}. Run this again once its Checks run completes.")
@@ -410,7 +420,7 @@ def label_pr(repo, pr, allow_workflow_changes):
     if edit:
         _gh('pr', 'edit', str(pr), '-R', repo, *edit)
     print(f"✓ PR #{pr} at {sha[:8]}: ABI result '{label}' vs {merge_base[:12]}")
-    return info
+    return info, (label if label not in current else None)
 
 
 def main():
@@ -485,7 +495,7 @@ Examples:
 
         repo, number = _parse_pr_url(args.pr)
         while True:
-            info = label_pr(repo, number, args.allow_workflow_changes)
+            info, added = label_pr(repo, number, args.allow_workflow_changes)
             if info['head']['repo'] is None:
                 raise RemoteSyncError(f"{args.pr}: head repository was deleted")
             try:
@@ -497,6 +507,9 @@ Examples:
                 ).sync()
                 return
             except HeadMovedError as e:
+                # The label was for the old head.
+                if added:
+                    _gh('pr', 'edit', str(number), '-R', repo, '--remove-label', added)
                 print(f"{e}; starting again.")
 
     except RemoteSyncError as e:
